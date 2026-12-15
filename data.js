@@ -1,4 +1,4 @@
-// Sonora Music Store — Catálogo inicial de 220 productos musicales curados
+// DDT Music Store — Catálogo inicial de 220 productos musicales curados
 // Cada producto cuenta con SKU único, marca, categoría, precio (MXN), stock, calificación, año, condición y descripción.
 
 const MUSIC_CATEGORIES = [

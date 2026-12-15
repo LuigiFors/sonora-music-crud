@@ -1,8 +1,10 @@
-// Sonora Music CRUD — Lógica de estado, persistencia localStorage, filtros, paginación y CRUD completo
+// DDT Music CRUD — Lógica de estado, ventas con control de stock, persistencia localStorage, filtros, paginación y CRUD completo
 
 (() => {
-  const STORAGE_KEY = "sonora_music_crud_v1";
-  const THEME_KEY = "sonora_music_theme_v1";
+  const STORAGE_KEY = "ddt_music_crud_v1";
+  const LEGACY_STORAGE_KEY = "sonora_music_crud_v1";
+  const SALES_KEY = "ddt_music_sales_v1";
+  const THEME_KEY = "ddt_music_theme_v1";
 
   const CATEGORY_PREFIX = {
     "Guitarras Eléctricas": "GTR-EL",
@@ -19,6 +21,7 @@
 
   const state = {
     products: [],
+    sales: { totalUnits: 0, totalRevenue: 0 },
     search: "",
     category: "all",
     stockStatus: "all",
@@ -47,6 +50,8 @@
     statTotalUnits: document.getElementById("statTotalUnits"),
     statCategoriesCount: document.getElementById("statCategoriesCount"),
     statTotalValue: document.getElementById("statTotalValue"),
+    statSalesRevenue: document.getElementById("statSalesRevenue"),
+    statSalesUnits: document.getElementById("statSalesUnits"),
     statLowStock: document.getElementById("statLowStock"),
     footerCount: document.getElementById("footerCount"),
 
@@ -103,8 +108,25 @@
     detailTitle: document.getElementById("detailTitle"),
     detailBody: document.getElementById("detailBody"),
     detailDeleteBtn: document.getElementById("detailDeleteBtn"),
+    detailSellBtn: document.getElementById("detailSellBtn"),
     detailDuplicateBtn: document.getElementById("detailDuplicateBtn"),
     detailEditBtn: document.getElementById("detailEditBtn"),
+
+    sellModal: document.getElementById("sellModal"),
+    sellForm: document.getElementById("sellForm"),
+    sellProductId: document.getElementById("sellProductId"),
+    sellSkuBadge: document.getElementById("sellSkuBadge"),
+    sellProductSubtitle: document.getElementById("sellProductSubtitle"),
+    sellUnitPrice: document.getElementById("sellUnitPrice"),
+    sellAvailableStock: document.getElementById("sellAvailableStock"),
+    sellQuantityInput: document.getElementById("sellQuantityInput"),
+    sellQtyDecBtn: document.getElementById("sellQtyDecBtn"),
+    sellQtyIncBtn: document.getElementById("sellQtyIncBtn"),
+    sellQtyMaxBtn: document.getElementById("sellQtyMaxBtn"),
+    sellTotalAmount: document.getElementById("sellTotalAmount"),
+    sellRemainingStock: document.getElementById("sellRemainingStock"),
+    sellError: document.getElementById("sellError"),
+    confirmSellBtn: document.getElementById("confirmSellBtn"),
 
     confirmModal: document.getElementById("confirmModal"),
     confirmTitle: document.getElementById("confirmTitle"),
@@ -129,10 +151,11 @@
   // ================= PERSISTENCIA =================
   function loadProducts() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          saveProducts(parsed);
           return parsed;
         }
       }
@@ -149,6 +172,30 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify(products));
     } catch (err) {
       console.warn("No se pudo guardar en localStorage:", err);
+    }
+  }
+
+  function loadSales() {
+    try {
+      const raw = localStorage.getItem(SALES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          totalUnits: Math.max(0, Number(parsed?.totalUnits) || 0),
+          totalRevenue: Math.max(0, Number(parsed?.totalRevenue) || 0)
+        };
+      }
+    } catch (err) {
+      console.warn("No se pudo leer historial de ventas:", err);
+    }
+    return { totalUnits: 0, totalRevenue: 0 };
+  }
+
+  function saveSales(sales) {
+    try {
+      localStorage.setItem(SALES_KEY, JSON.stringify(sales));
+    } catch (err) {
+      console.warn("No se pudo guardar historial de ventas:", err);
     }
   }
 
@@ -317,6 +364,8 @@
     els.statTotalUnits.textContent = numFormatter.format(totalUnits);
     els.statCategoriesCount.textContent = `${activeCats} categorías activas`;
     els.statTotalValue.textContent = formatPrice(totalValue);
+    els.statSalesRevenue.textContent = formatPrice(state.sales.totalRevenue);
+    els.statSalesUnits.textContent = `${numFormatter.format(state.sales.totalUnits)} ${state.sales.totalUnits === 1 ? "unidad vendida" : "unidades vendidas"}`;
     els.statLowStock.textContent = numFormatter.format(lowOrOut);
     els.footerCount.textContent = `${numFormatter.format(totalProducts)} productos`;
   }
@@ -343,6 +392,9 @@
         const stockMeta = getStockMeta(p.stock);
         const checked = state.selectedIds.has(p.id) ? "checked" : "";
         const rowCls = state.selectedIds.has(p.id) ? "selected-row" : "";
+        const sellBtnCls = p.stock > 0 ? "btn btn-sell btn-xs" : "btn btn-sell-out btn-xs";
+        const sellBtnLabel = p.stock > 0 ? "Vender" : "Agotado";
+        const sellBtnTitle = p.stock > 0 ? `Vender ${p.name}` : "Sin stock disponible";
         return `
           <tr class="${rowCls}" data-id="${escapeHtml(p.id)}">
             <td class="col-check">
@@ -376,6 +428,7 @@
             </td>
             <td class="col-actions text-right">
               <div class="row-actions">
+                <button type="button" class="${sellBtnCls}" data-action="sell" data-id="${escapeHtml(p.id)}" title="${escapeHtml(sellBtnTitle)}">${sellBtnLabel}</button>
                 <button type="button" class="icon-action" data-action="detail" data-id="${escapeHtml(p.id)}" title="Ver detalle" aria-label="Ver detalle">
                   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                 </button>
@@ -397,6 +450,8 @@
     els.gridView.innerHTML = items
       .map((p) => {
         const stockMeta = getStockMeta(p.stock);
+        const sellBtnCls = p.stock > 0 ? "btn btn-sell btn-sm" : "btn btn-sell-out btn-sm";
+        const sellBtnLabel = p.stock > 0 ? "Vender" : "Agotado";
         return `
           <article class="product-card" data-id="${escapeHtml(p.id)}">
             <div class="card-top">
@@ -419,6 +474,7 @@
                 <button type="button" class="stock-step" data-action="stock-inc" data-id="${escapeHtml(p.id)}" aria-label="Aumentar stock">+</button>
               </div>
               <div class="row-actions">
+                <button type="button" class="${sellBtnCls}" data-action="sell" data-id="${escapeHtml(p.id)}">${sellBtnLabel}</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-action="edit" data-id="${escapeHtml(p.id)}">Editar</button>
                 <button type="button" class="icon-action icon-action-danger" data-action="delete" data-id="${escapeHtml(p.id)}" title="Eliminar" aria-label="Eliminar">
                   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
@@ -519,7 +575,7 @@
 
   function closeModal(modalEl) {
     modalEl.classList.add("hidden");
-    const anyOpen = [els.productModal, els.detailModal, els.confirmModal].some(
+    const anyOpen = [els.productModal, els.detailModal, els.sellModal, els.confirmModal].some(
       (m) => !m.classList.contains("hidden")
     );
     if (!anyOpen) document.body.style.overflow = "";
@@ -571,6 +627,8 @@
 
     els.detailSkuBadge.textContent = product.sku;
     els.detailTitle.textContent = product.name;
+    els.detailSellBtn.textContent = product.stock > 0 ? "Vender" : "Agotado";
+    els.detailSellBtn.className = product.stock > 0 ? "btn btn-sell" : "btn btn-sell-out";
     els.detailBody.innerHTML = `
       <div class="detail-specs">
         <div class="detail-spec"><span>Marca</span><strong>${escapeHtml(product.brand)}</strong></div>
@@ -583,6 +641,136 @@
       <p class="detail-desc">${escapeHtml(product.description || "Sin descripción adicional.")}</p>
     `;
     openModal(els.detailModal);
+  }
+
+  function openSellModal(id) {
+    const product = state.products.find((p) => p.id === id);
+    if (!product) return;
+
+    const stockMeta = getStockMeta(product.stock);
+    els.sellProductId.value = product.id;
+    els.sellSkuBadge.textContent = product.sku;
+    els.sellProductSubtitle.textContent = `${product.name} · ${product.brand}`;
+    els.sellUnitPrice.textContent = formatPrice(product.price);
+    els.sellAvailableStock.innerHTML = `<span class="stock-badge mono ${stockMeta.cls}">${product.stock} ${product.stock === 1 ? "unidad" : "unidades"}</span>`;
+    els.sellQuantityInput.value = "1";
+
+    updateSellPreview();
+    openModal(els.sellModal);
+
+    if (product.stock > 0) {
+      els.sellQuantityInput.focus();
+      els.sellQuantityInput.select();
+    }
+  }
+
+  function updateSellPreview() {
+    const product = state.products.find((p) => p.id === els.sellProductId.value);
+    if (!product) return false;
+
+    const available = Math.max(0, Number(product.stock) || 0);
+    const rawValue = els.sellQuantityInput.value.trim();
+    const qty = Number(rawValue);
+    const isInteger = rawValue !== "" && Number.isInteger(qty);
+
+    els.sellQuantityInput.classList.remove("input-error");
+    els.sellRemainingStock.className = "mono";
+
+    if (available === 0) {
+      els.sellTotalAmount.textContent = formatPrice(0);
+      els.sellRemainingStock.textContent = "0 (agotado)";
+      els.sellRemainingStock.classList.add("remaining-error");
+      els.sellError.textContent =
+        "Este producto está agotado (0 disponibles). No se puede realizar la venta.";
+      els.sellError.classList.remove("hidden");
+      els.sellQuantityInput.classList.add("input-error");
+      els.confirmSellBtn.disabled = true;
+      return false;
+    }
+
+    if (!isInteger || qty < 1) {
+      els.sellTotalAmount.textContent = formatPrice(0);
+      els.sellRemainingStock.textContent = `${available} ${available === 1 ? "unidad" : "unidades"}`;
+      els.sellError.textContent = "Ingresa una cantidad entera válida (mínimo 1 unidad).";
+      els.sellError.classList.remove("hidden");
+      els.sellQuantityInput.classList.add("input-error");
+      els.confirmSellBtn.disabled = true;
+      return false;
+    }
+
+    const total = (Number(product.price) || 0) * qty;
+    els.sellTotalAmount.textContent = formatPrice(total);
+
+    if (qty > available) {
+      const missing = qty - available;
+      els.sellRemainingStock.textContent = `Insuficiente (faltan ${missing})`;
+      els.sellRemainingStock.classList.add("remaining-error");
+      els.sellError.textContent = `No se puede vender ${qty} ${qty === 1 ? "unidad" : "unidades"}: solo hay ${available} disponible${available === 1 ? "" : "s"} en stock.`;
+      els.sellError.classList.remove("hidden");
+      els.sellQuantityInput.classList.add("input-error");
+      els.confirmSellBtn.disabled = true;
+      return false;
+    }
+
+    const remaining = available - qty;
+    els.sellRemainingStock.textContent =
+      remaining === 0
+        ? "0 unidades (quedará agotado)"
+        : `${remaining} ${remaining === 1 ? "unidad" : "unidades"}`;
+
+    if (remaining === 0) {
+      els.sellRemainingStock.classList.add("remaining-error");
+    } else if (remaining <= 5) {
+      els.sellRemainingStock.classList.add("remaining-low");
+    } else {
+      els.sellRemainingStock.classList.add("remaining-ok");
+    }
+
+    els.sellError.classList.add("hidden");
+    els.confirmSellBtn.disabled = false;
+    return true;
+  }
+
+  function handleConfirmSale(event) {
+    event.preventDefault();
+    if (!updateSellPreview()) return;
+
+    const product = state.products.find((p) => p.id === els.sellProductId.value);
+    if (!product) return;
+
+    const available = Math.max(0, Number(product.stock) || 0);
+    const qty = Number(els.sellQuantityInput.value.trim());
+
+    if (!Number.isInteger(qty) || qty < 1 || qty > available) {
+      updateSellPreview();
+      return;
+    }
+
+    const total = (Number(product.price) || 0) * qty;
+    product.stock = available - qty;
+    state.sales.totalUnits += qty;
+    state.sales.totalRevenue += total;
+
+    saveProducts(state.products);
+    saveSales(state.sales);
+    closeModal(els.sellModal);
+    render();
+
+    showToast(
+      `Venta realizada: ${qty} × ${product.name} (${formatPrice(total)}) · Stock restante: ${product.stock}`,
+      () => {
+        const target = state.products.find((p) => p.id === product.id);
+        if (target) {
+          target.stock = (Number(target.stock) || 0) + qty;
+        }
+        state.sales.totalUnits = Math.max(0, state.sales.totalUnits - qty);
+        state.sales.totalRevenue = Math.max(0, state.sales.totalRevenue - total);
+        saveProducts(state.products);
+        saveSales(state.sales);
+        render();
+        showToast("Venta cancelada y stock restaurado");
+      }
+    );
   }
 
   function openConfirm(title, message, onAccept) {
@@ -739,7 +927,7 @@
 
   function exportJson() {
     const json = JSON.stringify(state.products, null, 2);
-    downloadFile(json, `sonora-catalogo-${state.products.length}.json`, "application/json;charset=utf-8");
+    downloadFile(json, `ddt-catalogo-${state.products.length}.json`, "application/json;charset=utf-8");
     showToast(`Respaldo JSON exportado (${state.products.length} productos)`);
   }
 
@@ -752,7 +940,7 @@
         .join(",")
     );
     const csv = "\uFEFF" + [headers.join(","), ...rows].join("\n");
-    downloadFile(csv, `sonora-catalogo-${state.products.length}.csv`, "text/csv;charset=utf-8");
+    downloadFile(csv, `ddt-catalogo-${state.products.length}.csv`, "text/csv;charset=utf-8");
     showToast(`Catálogo CSV exportado (${state.products.length} productos)`);
   }
 
@@ -805,8 +993,7 @@
   // ================= TEMA =================
   function initTheme() {
     const saved = localStorage.getItem(THEME_KEY);
-    const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    applyTheme(saved || (prefersDark ? "dark" : "light"));
+    applyTheme(saved || "dark");
   }
 
   function applyTheme(theme) {
@@ -921,7 +1108,8 @@
       if (!actionEl) return;
       const { action, id } = actionEl.dataset;
 
-      if (action === "detail") openDetailModal(id);
+      if (action === "sell") openSellModal(id);
+      else if (action === "detail") openDetailModal(id);
       else if (action === "edit") openEditModal(id);
       else if (action === "delete") deleteSingleProduct(id);
       else if (action === "stock-inc") adjustStock(id, 1);
@@ -976,6 +1164,29 @@
     els.newProductBtn.addEventListener("click", openCreateModal);
     els.productForm.addEventListener("submit", handleSaveProduct);
 
+    // Modal de venta
+    els.sellForm.addEventListener("submit", handleConfirmSale);
+    els.sellQuantityInput.addEventListener("input", updateSellPreview);
+
+    els.sellQtyDecBtn.addEventListener("click", () => {
+      const current = Number(els.sellQuantityInput.value) || 1;
+      els.sellQuantityInput.value = String(Math.max(1, Math.floor(current) - 1));
+      updateSellPreview();
+    });
+
+    els.sellQtyIncBtn.addEventListener("click", () => {
+      const current = Number(els.sellQuantityInput.value) || 0;
+      els.sellQuantityInput.value = String(Math.max(1, Math.floor(current) + 1));
+      updateSellPreview();
+    });
+
+    els.sellQtyMaxBtn.addEventListener("click", () => {
+      const product = state.products.find((p) => p.id === els.sellProductId.value);
+      if (!product) return;
+      els.sellQuantityInput.value = String(Math.max(1, Number(product.stock) || 0));
+      updateSellPreview();
+    });
+
     els.fieldRating.addEventListener("input", (e) => {
       els.ratingReadout.textContent = Number(e.target.value).toFixed(1);
     });
@@ -988,6 +1199,12 @@
       if (!els.fieldId.value) {
         els.fieldSku.value = generateSkuForCategory(els.fieldCategory.value);
       }
+    });
+
+    els.detailSellBtn.addEventListener("click", () => {
+      const id = state.activeDetailId;
+      closeModal(els.detailModal);
+      if (id) openSellModal(id);
     });
 
     els.detailEditBtn.addEventListener("click", () => {
@@ -1018,7 +1235,7 @@
       });
     });
 
-    [els.productModal, els.detailModal, els.confirmModal].forEach((modal) => {
+    [els.productModal, els.detailModal, els.sellModal, els.confirmModal].forEach((modal) => {
       modal.addEventListener("click", (e) => {
         if (e.target === modal) closeModal(modal);
       });
@@ -1026,7 +1243,7 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
-        [els.confirmModal, els.detailModal, els.productModal].forEach((m) => {
+        [els.confirmModal, els.sellModal, els.detailModal, els.productModal].forEach((m) => {
           if (!m.classList.contains("hidden")) closeModal(m);
         });
         els.dataMenu.classList.add("hidden");
@@ -1052,11 +1269,13 @@
     els.resetCatalogBtn.addEventListener("click", () => {
       openConfirm(
         "Restaurar catálogo inicial",
-        `Se restaurarán los ${INITIAL_PRODUCTS.length} productos musicales originales y se reemplazarán los cambios actuales.`,
+        `Se restaurarán los ${INITIAL_PRODUCTS.length} productos musicales originales, se reiniciará el contador de ventas y se reemplazarán los cambios actuales.`,
         () => {
           state.products = INITIAL_PRODUCTS.map((item) => ({ ...item }));
+          state.sales = { totalUnits: 0, totalRevenue: 0 };
           state.selectedIds.clear();
           saveProducts(state.products);
+          saveSales(state.sales);
           populateCategorySelects();
           resetAllFilters();
           showToast(`Catálogo restaurado (${state.products.length} productos)`);
@@ -1075,6 +1294,7 @@
   function init() {
     initTheme();
     state.products = loadProducts();
+    state.sales = loadSales();
     populateCategorySelects();
     bindEvents();
     render();
